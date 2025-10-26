@@ -1,34 +1,77 @@
 import { Command } from 'commander';
 import http from 'http';
 import fs from 'fs';
+import fsPromises from 'fs/promises';
 import path from 'path';
 
-// --- Налаштування командних параметрів ---
+// --- Параметри командного рядка ---
 const program = new Command();
-
 program
-  .requiredOption('-h, --host <host>', 'server host (наприклад, 127.0.0.1)')
-  .requiredOption('-p, --port <port>', 'server port (наприклад, 3000)')
+  .requiredOption('-h, --host <host>', 'server host')
+  .requiredOption('-p, --port <port>', 'server port')
   .requiredOption('-c, --cache <path>', 'cache directory path');
-
 program.parse(process.argv);
 const options = program.opts();
 
-// --- Перевірка існування директорії кешу ---
+// --- Створення директорії кешу, якщо не існує ---
 if (!fs.existsSync(options.cache)) {
   fs.mkdirSync(options.cache, { recursive: true });
   console.log(`✅ Створено директорію кешу: ${options.cache}`);
 }
 
-// --- Створення базового HTTP сервера ---
-const server = http.createServer((req, res) => {
-  res.statusCode = 200;
-  res.setHeader('Content-Type', 'text/plain');
-  res.end('Proxy server is running...');
+const cacheDir = path.resolve(options.cache);
+
+// --- Функція створення сервера ---
+const server = http.createServer(async (req, res) => {
+  const urlPath = req.url;
+  const code = urlPath.startsWith('/') ? urlPath.slice(1) : urlPath;
+  const filePath = path.join(cacheDir, `${code}.jpg`);
+
+  console.log(`📥 ${req.method} ${req.url}`);
+
+  try {
+    if (req.method === 'GET') {
+      // Отримати картинку з кешу
+      const data = await fsPromises.readFile(filePath);
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      res.end(data);
+
+    } else if (req.method === 'PUT') {
+      // Записати (або замінити) картинку в кеш
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      await fsPromises.writeFile(filePath, body);
+      res.writeHead(201, { 'Content-Type': 'text/plain' });
+      res.end('Created');
+
+    } else if (req.method === 'DELETE') {
+      // Видалити картинку з кешу
+      await fsPromises.unlink(filePath);
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('Deleted');
+
+    } else {
+      // Інші методи заборонені
+      res.writeHead(405, { 'Content-Type': 'text/plain' });
+      res.end('Method Not Allowed');
+    }
+
+  } catch (err) {
+    // Якщо файл не знайдено
+    if (err.code === 'ENOENT') {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not Found');
+    } else {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('Internal Server Error');
+      console.error(err);
+    }
+  }
 });
 
 // --- Запуск сервера ---
 server.listen(options.port, options.host, () => {
-  console.log(`🚀 Сервер запущено на http://${options.host}:${options.port}/`);
-  console.log(`📂 Кеш-директорія: ${path.resolve(options.cache)}`);
+  console.log(`🚀 Сервер працює на http://${options.host}:${options.port}/`);
+  console.log(`📂 Кеш-директорія: ${cacheDir}`);
 });
